@@ -688,7 +688,7 @@ function filterChatBySource(value) {
 
 // Reload current session messages from DB (silent — no loading indicator)
 let _reloadInProgress = false;
-async function reloadCurrentSessionMessages() {
+async function reloadCurrentSessionMessages(retries = 3) {
   const sessionId = state._currentChatSession;
   if (!sessionId) return;
   // Guard: prevent concurrent calls (e.g., double finalizeWsChat race)
@@ -713,7 +713,7 @@ async function reloadCurrentSessionMessages() {
     const data = await r.json();
 
     // Stale guard: if the session switched while the fetch was in flight,
-    // discard the response to avoid overwriting the new session's view.
+    // discard the response to avoid overwriting the new session's view with old data.
     if (state._currentChatSession !== expectedSession) {
       console.warn('[Chat] session changed during reload, discarding stale response');
       return;
@@ -735,7 +735,18 @@ async function reloadCurrentSessionMessages() {
       modelBadge.style.display = 'none';
     }
 
-    if (!data.messages || data.messages.length === 0) { console.warn('[Chat] no messages in session'); _reloadInProgress = false; return; }
+    if (!data.messages || data.messages.length === 0) {
+      // DB not ready yet — always retry (the fallback message ensures container
+      // has content even after streaming elements were removed).
+      if (retries > 0) {
+        console.warn(`[Chat] no messages in session yet, retrying (${retries} left)`);
+        _reloadInProgress = false;
+        await new Promise(res => setTimeout(res, 500));
+        return reloadCurrentSessionMessages(retries - 1);
+      }
+      console.warn('[Chat] no messages in session');
+      return;
+    }
 
     // Rebuild messages cleanly
     container.innerHTML = '';
@@ -772,7 +783,11 @@ async function loadChatSession(sessionId, offset = 0) {
     } catch {}
   }
 
-  container.innerHTML = '<div class="loading">Loading messages...</div>';
+  // Show loading indicator only for sidebar clicks (not reloads during finalizeWsChat)
+  // During retries, preserve existing container content so the fallback stays visible.
+  if (!_reloadInProgress) {
+    container.innerHTML = '<div class="loading">Loading messages...</div>';
+  }
 
   // Highlight active in sidebar
   document.querySelectorAll('.chat-session-item').forEach(el => {
@@ -1719,9 +1734,18 @@ function finalizeWsChat() {
     if (panel && panel.children.length <= 1) panel.style.display = 'none';
   }, 6000);
 
+  // CAPTURE thinking content BEFORE removing thinkEl.
+  // chat.done fires BEFORE Hermes finishes writing to SQLite,
+  // so reloadCurrentSessionMessages() may miss both thinking and final text.
+  const thinkEl = document.getElementById('chat-thinking-panel');
+  let capturedThinking = '';
+  if (thinkEl) {
+    const thinkText = thinkEl.querySelector('#thinking-text');
+    if (thinkText) capturedThinking = thinkText.textContent || '';
+    thinkEl.remove();
+  }
+
   // CAPTURE streaming text BEFORE removing streamEl.
-  // chat.done fires BEFORE Hermes finishes writing the final message to SQLite,
-  // so reloadCurrentSessionMessages() may miss the streaming content.
   const streamEl = document.getElementById('chat-streaming');
   let capturedText = '';
   if (streamEl) {
@@ -1729,15 +1753,46 @@ function finalizeWsChat() {
     if (span) capturedText = span.textContent || '';
     streamEl.remove();
   }
-  // Also remove any orphaned thinking panel
-  const thinkEl = document.getElementById('chat-thinking-panel');
-  if (thinkEl) thinkEl.remove();
 
-  // Reload from DB for clean final render, then merge captured streaming text
-  // in case the final message hadn't been written to DB yet.
+  // Render captured thinking + streaming text as a fallback message BEFORE calling
+  // reload, so the user sees the complete response even if the DB hasn't saved
+  // it yet. reloadCurrentSessionMessages() will replace this when data arrives.
+  if (capturedText || capturedThinking) {
+    const container = document.getElementById('chat-messages');
+    if (container) {
+      const fallback = document.createElement('div');
+      fallback.className = 'chat-msg msg-assistant';
+      fallback.innerHTML = '<div class="msg-header"><span class="msg-header-label">🤖 Assistant</span></div><div class="msg-body"></div>';
+      const header = fallback.querySelector('.msg-header');
+      const body = fallback.querySelector('.msg-body');
+      // Prepend captured thinking as collapsible section (before message body)
+      if (capturedThinking.trim()) {
+        const thinkWrap = document.createElement('div');
+        thinkWrap.className = 'thinking-block';
+        thinkWrap.style.cssText = 'margin-top:8px;padding:6px 10px;border-radius:6px;background:#1a1a2e;cursor:pointer;user-select:none;';
+        thinkWrap.innerHTML = '<div style="color:#888;font-size:13px;font-weight:500;">🧠 Thinking <span style="float:right;" class="think-arrow">▼</span></div><div class="thinking-text" style="color:#aaa;font-size:13px;white-space:pre-wrap;margin-top:4px;line-height:1.5;">' + capturedThinking.substring(0, 8000) + '</div>';
+        thinkWrap.addEventListener('click', () => {
+          const t = thinkWrap.querySelector('.thinking-text');
+          const a = thinkWrap.querySelector('.think-arrow');
+          if (t) { t.style.display = t.style.display === 'none' ? 'block' : 'none'; }
+          if (a) a.textContent = thinkWrap.querySelector('.thinking-text').style.display === 'none' ? '▶' : '▼';
+        });
+        fallback.insertBefore(thinkWrap, body);
+      }
+      if (capturedText) {
+        body.innerHTML = renderChatContent(capturedText.substring(0, 8000));
+      }
+      container.appendChild(fallback);
+      container.scrollTop = container.scrollHeight;
+      highlightCodeBlocks(container);
+    }
+  }
+
+  // Reload from DB for clean final render (will replace fallback if data arrives)
   if (state._currentChatSession) {
     reloadCurrentSessionMessages().then(() => {
       // Merge captured streaming text if the last assistant message has no body
+      // (edge case: DB saved message metadata but not content yet)
       if (capturedText) {
         const messagesDiv = document.getElementById('chat-messages');
         if (messagesDiv) {
@@ -2341,7 +2396,7 @@ async function loadHome(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <div class="page-title">Home</div>
+        <div class="page-title">首页</div>
         <div class="page-subtitle">System overview</div>
       </div>
       <div style="display:flex;gap:8px;">
@@ -2350,10 +2405,10 @@ async function loadHome(container) {
       </div>
     </div>
     <div class="card-grid" id="home-cards" style="grid-template-columns:repeat(4,1fr);">
-      <div class="card" id="home-agent"><div class="card-title">Agent Overview</div><div class="loading">Loading</div></div>
-      <div class="card" id="home-gateways"><div class="card-title">Gateways</div><div class="loading">Loading</div></div>
-      <div class="card"><div class="card-title">Hermes Auth</div><div id="home-auth-list"><div class="loading">Loading auth...</div></div></div>
-      <div class="card" id="home-setup"><div class="card-title">Setup Health</div><div class="loading">Checking...</div></div>
+      <div class="card" id="home-agent"><div class="card-title">智能体概览</div><div class="loading">Loading</div></div>
+      <div class="card" id="home-gateways"><div class="card-title">Gateway管理</div><div class="loading">Loading</div></div>
+      <div class="card"><div class="card-title">Hermes认证</div><div id="home-auth-list"><div class="loading">Loading auth...</div></div></div>
+      <div class="card" id="home-setup"><div class="card-title">配置健康</div><div class="loading">Checking...</div></div>
     </div>
   `;
 
@@ -2368,7 +2423,7 @@ async function loadHome(container) {
     const agentCard = document.getElementById('home-agent');
     if (agentCard) {
       agentCard.innerHTML = `
-        <div class="card-title">Agent Overview</div>
+        <div class="card-title">智能体概览</div>
         <div class="stat-row"><span class="stat-label">Model</span><span class="stat-value">${agentRes.ok ? (agentRes.model || 'N/A') : 'N/A'}</span></div>
         <div class="stat-row"><span class="stat-label">Provider</span><span class="stat-value">${agentRes.ok ? (agentRes.provider || 'N/A') : 'N/A'}</span></div>
         <div class="stat-row"><span class="stat-label">Gateway</span><span class="stat-value ${agentRes.ok && agentRes.gatewayStatus?.includes('running') ? 'status-ok' : 'status-off'}">${agentRes.ok ? (agentRes.gatewayStatus || 'N/A') : 'N/A'}</span></div>
@@ -2388,7 +2443,7 @@ async function loadHome(container) {
     }).join('');
     const gwCard = document.getElementById('home-gateways');
     if (gwCard) {
-      gwCard.innerHTML = `<div class="card-title">Gateways</div>${gwHtml || '<div class="stat-row"><span class="stat-label">No profiles</span></div>'}`;
+      gwCard.innerHTML = `<div class="card-title">Gateway管理</div>${gwHtml || '<div class="stat-row"><span class="stat-label">No profiles</span></div>'}`;
     }
 
     // Load auth into home
@@ -2409,12 +2464,12 @@ async function loadHome(container) {
         ).join('');
         const setupCard = document.getElementById('home-setup');
         if (setupCard) {
-          setupCard.innerHTML = `<div class="card-title">Setup Health</div>${items}`;
+          setupCard.innerHTML = `<div class="card-title">配置健康</div>${items}`;
         }
       }
     } catch (e) {
       const setupCard = document.getElementById('home-setup');
-      if (setupCard) setupCard.innerHTML = `<div class="card-title">Setup Health</div><div class="error-msg">${escapeHtml(e.message)}</div>`;
+      if (setupCard) setupCard.innerHTML = `<div class="card-title">配置健康</div><div class="error-msg">${escapeHtml(e.message)}</div>`;
     }
 
   } catch (e) {
@@ -2708,7 +2763,7 @@ async function loadAgents(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <div class="page-title">Agents</div>
+        <div class="page-title">智能体</div>
         <div class="page-subtitle">Manage your Hermes profiles</div>
       </div>
       <div style="display:flex;gap:8px;">
@@ -2738,7 +2793,7 @@ async function loadAgents(container) {
             <div class="card-actions">
               <button class="btn btn-ghost btn-sm" onclick="navigate('agent-detail', {name:'${p.name}'})">Open</button>
               ${!p.active ? `<button class="btn btn-ghost btn-sm" onclick="setAgentDefault('${p.name}')">Set Default</button>` : ''}
-              ${p.name !== 'default' ? `<button class="btn btn-ghost btn-sm btn-danger" onclick="deleteAgent('${p.name}')">Delete</button>` : ''}
+              ${p.name !== 'default' ? `<button class="btn btn-ghost btn-sm btn-danger" onclick="deleteAgent('${p.name}')">删除</button>` : ''}
             </div>
           </div>
         `;
@@ -4105,7 +4160,7 @@ function showCreateCronModal(profile) {
   var overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.style.display = 'flex';
-  overlay.innerHTML = '<div class="modal-card" style="width:500px;max-width:90vw;"><div class="modal-title">Create Cron Job</div><form id="cron-create-form"><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Name</label><input type="text" id="cron-name" placeholder="e.g. Daily health check" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Schedule</label><div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;"><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="5m">5m</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="15m">15m</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="30m">30m</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="1h">1h</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="6h">6h</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="12h">12h</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="daily">daily</button></div><input type="text" id="cron-schedule" placeholder="e.g. every 30m or 0 9 * * *" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" required /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Prompt (task instruction)</label><textarea id="cron-prompt" rows="3" placeholder="Check system health and report" style="width:100%;resize:vertical;font-family:var(--font);font-size:12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);padding:8px;"></textarea></div><div style="display:flex;gap:8px;margin-bottom:12px;"><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Deliver</label><select id="cron-deliver" class="log-level-select" style="width:100%;"><option value="origin">origin</option><option value="local">local</option><option value="telegram">telegram</option><option value="discord">discord</option><option value="slack">slack</option><option value="whatsapp">whatsapp</option><option value="signal">signal</option><option value="matrix">matrix</option><option value="mattermost">mattermost</option><option value="email">email</option><option value="sms">sms</option><option value="homeassistant">homeassistant</option><option value="dingtalk">dingtalk</option><option value="feishu">feishu</option><option value="wecom">wecom</option><option value="weixin">weixin</option><option value="bluebubbles">bluebubbles</option></select></div><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Repeat</label><select id="cron-repeat" class="log-level-select" style="width:100%;"><option value="">forever</option><option value="1">once</option><option value="5">5 times</option><option value="10">10 times</option><option value="50">50 times</option></select></div></div><div class="modal-actions"><button type="button" class="btn btn-ghost" id="cron-cancel">Cancel</button><button type="submit" class="btn btn-primary">Create Job</button></div></form></div>';
+  overlay.innerHTML = '<div class="modal-card" style="width:500px;max-width:90vw;"><div class="modal-title">Create Cron Job</div><form id="cron-create-form"><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Name</label><input type="text" id="cron-name" placeholder="e.g. Daily health check" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Schedule</label><div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;"><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="5m">5m</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="15m">15m</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="30m">30m</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="1h">1h</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="6h">6h</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="12h">12h</button><button type="button" class="btn btn-ghost btn-sm cron-preset" data-val="daily">daily</button></div><input type="text" id="cron-schedule" placeholder="e.g. every 30m or 0 9 * * *" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" required /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Prompt (task instruction)</label><textarea id="cron-prompt" rows="3" placeholder="Check system health and report" style="width:100%;resize:vertical;font-family:var(--font);font-size:12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);padding:8px;"></textarea></div><div style="display:flex;gap:8px;margin-bottom:12px;"><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Deliver</label><select id="cron-deliver" class="log-level-select" style="width:100%;"><option value="origin">origin</option><option value="local">local</option><option value="telegram">telegram</option><option value="discord">discord</option><option value="slack">slack</option><option value="whatsapp">whatsapp</option><option value="signal">signal</option><option value="matrix">matrix</option><option value="mattermost">mattermost</option><option value="email">email</option><option value="sms">sms</option><option value="homeassistant">homeassistant</option><option value="dingtalk">dingtalk</option><option value="feishu">feishu</option><option value="wecom">wecom</option><option value="weixin">weixin</option><option value="bluebubbles">bluebubbles</option></select></div><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Repeat</label><select id="cron-repeat" class="log-level-select" style="width:100%;"><option value="">forever</option><option value="1">once</option><option value="5">5 times</option><option value="10">10 times</option><option value="50">50 times</option></select></div></div><div class="modal-actions"><button type="button" class="btn btn-ghost" id="cron-cancel">取消</button><button type="submit" class="btn btn-primary">Create Job</button></div></form></div>';
   document.body.appendChild(overlay);
   overlay.querySelectorAll('.cron-preset').forEach(function(btn) {
     btn.addEventListener('click', function() {
@@ -4150,7 +4205,7 @@ window.showEditCronModal = async function(profile, jobId) {
   var overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.style.display = 'flex';
-  overlay.innerHTML = '<div class="modal-card" style="width:500px;max-width:90vw;"><div class="modal-title">Edit Cron Job</div><form id="cron-edit-form"><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Name</label><input type="text" id="cron-edit-name" value="'+escapeHtml(job.name || '')+'" placeholder="e.g. Daily health check" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Schedule</label><div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;"><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="5m">5m</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="15m">15m</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="30m">30m</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="1h">1h</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="6h">6h</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="12h">12h</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="daily">daily</button></div><input type="text" id="cron-edit-schedule" value="'+escapeHtml(job.schedule || '')+'" placeholder="e.g. every 30m or 0 9 * *" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" required /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Prompt (task instruction)</label><textarea id="cron-edit-prompt" rows="3" placeholder="Check system health and report" style="width:100%;resize:vertical;font-family:var(--font);font-size:12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);padding:8px;">'+escapeHtml(job.prompt || '')+'</textarea></div><div style="display:flex;gap:8px;margin-bottom:12px;"><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Deliver</label><select id="cron-edit-deliver" class="log-level-select" style="width:100%;"><option value="origin">origin</option><option value="local">local</option><option value="telegram">telegram</option><option value="discord">discord</option><option value="slack">slack</option><option value="whatsapp">whatsapp</option><option value="signal">signal</option><option value="matrix">matrix</option><option value="mattermost">mattermost</option><option value="email">email</option><option value="sms">sms</option><option value="homeassistant">homeassistant</option><option value="dingtalk">dingtalk</option><option value="feishu">feishu</option><option value="wecom">wecom</option><option value="weixin">weixin</option><option value="bluebubbles">bluebubbles</option></select></div><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Repeat</label><select id="cron-edit-repeat" class="log-level-select" style="width:100%;"><option value="">forever</option><option value="1">once</option><option value="5">5 times</option><option value="10">10 times</option><option value="50">50 times</option></select></div></div><div class="modal-actions"><button type="button" class="btn btn-ghost" id="cron-edit-cancel">Cancel</button><button type="submit" class="btn btn-primary">Save Changes</button></div></form></div>';
+  overlay.innerHTML = '<div class="modal-card" style="width:500px;max-width:90vw;"><div class="modal-title">Edit Cron Job</div><form id="cron-edit-form"><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Name</label><input type="text" id="cron-edit-name" value="'+escapeHtml(job.name || '')+'" placeholder="e.g. Daily health check" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Schedule</label><div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;"><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="5m">5m</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="15m">15m</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="30m">30m</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="1h">1h</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="6h">6h</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="12h">12h</button><button type="button" class="btn btn-ghost btn-sm cron-edit-preset" data-val="daily">daily</button></div><input type="text" id="cron-edit-schedule" value="'+escapeHtml(job.schedule || '')+'" placeholder="e.g. every 30m or 0 9 * *" style="width:100%;padding:8px 12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);font-family:var(--font);font-size:12px;" required /></div><div style="margin-bottom:12px;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Prompt (task instruction)</label><textarea id="cron-edit-prompt" rows="3" placeholder="Check system health and report" style="width:100%;resize:vertical;font-family:var(--font);font-size:12px;background:var(--bg-input);border:1px solid var(--border);border-radius:var(--radius);color:var(--fg);padding:8px;">'+escapeHtml(job.prompt || '')+'</textarea></div><div style="display:flex;gap:8px;margin-bottom:12px;"><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Deliver</label><select id="cron-edit-deliver" class="log-level-select" style="width:100%;"><option value="origin">origin</option><option value="local">local</option><option value="telegram">telegram</option><option value="discord">discord</option><option value="slack">slack</option><option value="whatsapp">whatsapp</option><option value="signal">signal</option><option value="matrix">matrix</option><option value="mattermost">mattermost</option><option value="email">email</option><option value="sms">sms</option><option value="homeassistant">homeassistant</option><option value="dingtalk">dingtalk</option><option value="feishu">feishu</option><option value="wecom">wecom</option><option value="weixin">weixin</option><option value="bluebubbles">bluebubbles</option></select></div><div style="flex:1;"><label style="font-size:11px;color:var(--fg-muted);display:block;margin-bottom:4px;">Repeat</label><select id="cron-edit-repeat" class="log-level-select" style="width:100%;"><option value="">forever</option><option value="1">once</option><option value="5">5 times</option><option value="10">10 times</option><option value="50">50 times</option></select></div></div><div class="modal-actions"><button type="button" class="btn btn-ghost" id="cron-edit-cancel">取消</button><button type="submit" class="btn btn-primary">Save Changes</button></div></form></div>';
   document.body.appendChild(overlay);
 
   var deliver = job.deliver || 'origin';
@@ -4819,12 +4874,12 @@ window.inspectSkill = async function(name) {
       <div class="modal-title">${escapeHtml(name)}</div>
       <pre style="background:var(--bg-inset);border:1px solid var(--border);border-radius:8px;padding:12px;font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-word;max-height:50vh;overflow-y:auto;color:var(--fg);">${escapeHtml(res.ok ? res.output : res.error || 'Failed to load')}</pre>
       <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end;">
-        <button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">Close</button>
+        <button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">关闭</button>
         <button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove();window.installSkill('${escapeHtml(name)}')">⬇️ Install</button>
       </div>
     `;
   } catch (e) {
-    overlay.querySelector('.modal-card').innerHTML = `<div class="modal-title">Error</div><div class="error-msg">${escapeHtml(e.message)}</div><button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()" style="margin-top:12px;">Close</button>`;
+    overlay.querySelector('.modal-card').innerHTML = `<div class="modal-title">Error</div><div class="error-msg">${escapeHtml(e.message)}</div><button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()" style="margin-top:12px;">关闭</button>`;
   }
 }
 
@@ -4864,7 +4919,7 @@ window.installSkill = async function(skillName) {
     </div>
     <div id="install-status"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px;">
-      <button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">Cancel</button>
+      <button class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">取消</button>
       <button class="btn btn-primary" onclick="window.doInstallSkill('${escapeHtml(skillName)}')">⬇️ Install</button>
     </div>
   `;
@@ -5000,7 +5055,7 @@ async function loadMaintenance(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <div class="page-title">Maintenance</div>
+        <div class="page-title">维护</div>
         <div class="page-subtitle">System tools and diagnostics</div>
       </div>
     </div>
@@ -5548,7 +5603,7 @@ async function showCreateUser() {
           </div>
         </div>
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">Cancel</button>
+          <button type="button" class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">取消</button>
           <button type="submit" class="btn btn-primary">Create User</button>
         </div>
       </form>
@@ -5702,7 +5757,7 @@ async function showEditUser(username) {
           <button type="button" class="btn btn-ghost btn-sm" onclick="showResetPassword('${escapeHtml(username)}')" style="color:var(--coral,#ff6b6b);">🔑 Reset Password</button>
         </div>
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">Cancel</button>
+          <button type="button" class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">取消</button>
           <button type="submit" class="btn btn-primary">Save Changes</button>
         </div>
       </form>
@@ -5786,7 +5841,7 @@ async function showResetPassword(username) {
           <div id="reset-pw-match-msg" style="font-size:11px;margin-top:4px;min-height:16px;"></div>
         </div>
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">Cancel</button>
+          <button type="button" class="btn btn-ghost" onclick="this.closest('.modal-overlay').remove()">取消</button>
           <button type="submit" class="btn btn-primary" style="color:var(--coral,#ff6b6b);">Reset Password</button>
         </div>
       </form>
@@ -6271,7 +6326,7 @@ async function loadFileExplorer(container, dirPath = '') {
           <span id="file-editor-path" class="file-editor-path">Select a file</span>
           <div style="display:flex;gap:4px;">
             ${isMobile ? `<button class="btn btn-ghost btn-sm" onclick="toggleFileSidebar()" style="display:inline-flex;">☰</button>` : ''}
-            <button class="btn btn-ghost btn-sm" id="file-save-btn" style="display:none;" onclick="saveCurrentFile()">Save</button>
+            <button class="btn btn-ghost btn-sm" id="file-save-btn" style="display:none;" onclick="saveCurrentFile()">保存</button>
           </div>
         </div>
         <textarea id="file-editor-text" class="file-editor-textarea" spellcheck="false" placeholder="Select a file from the tree"></textarea>
@@ -7207,7 +7262,7 @@ function renderPlatformsTab(contentEl, config, profile, isEditMode) {
           </label>
           <div style="display:flex;gap:8px;">
             <button class="btn btn-primary" onclick="savePlatformsConfig('${escapeHtml(profile)}')">💾 Save</button>
-            <button class="btn" onclick="cancelEdit('platforms')">Cancel</button>
+            <button class="btn" onclick="cancelEdit('platforms')">取消</button>
           </div>
         </div>
       </div>
@@ -8050,7 +8105,7 @@ async function openOfficeAssignPanel() {
           <label style="font-size:11px;color:var(--fg-muted);flex-shrink:0;">Color</label>
           <input id="dept-color-input" type="color" value="#7c945c" style="cursor:pointer;" />
         </div>
-        <button class="btn btn-primary btn-sm" onclick="window.submitCreateDept()" style="width:100%;">Create</button>
+        <button class="btn btn-primary btn-sm" onclick="window.submitCreateDept()" style="width:100%;">创建</button>
       </div>
       <div id="dept-list">
         ${departments.length === 0

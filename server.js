@@ -962,7 +962,9 @@ function trimTerminalBuffer(text, limit = 50000) {
 function broadcastToClients(message) {
   const payload = JSON.stringify(message);
   for (const client of wss?.clients || []) {
-    if (client.readyState === 1 && client.authed) client.send(payload);
+    if (client.readyState === 1 && client.authed) {
+      try { client.send(payload); } catch {}
+    }
   }
 }
 
@@ -1838,6 +1840,38 @@ function getCurrentUser(req) {
   return tokenToUser.get(token) || null;
 }
 
+/**
+ * 从WebSocket连接获取当前用户
+ * @param {WebSocket} socket - WebSocket连接对象
+ * @returns {Object|null} 用户信息或null
+ */
+function getCurrentUserFromSocket(socket) {
+  if (!socket || !socket.authed) return null;
+  
+  // 方法1: 直接从socket获取用户名（如果已存储）
+  if (socket.username) {
+    return { username: socket.username, role: socket.role };
+  }
+  
+  // 方法2: 通过token查找
+  if (socket.token) {
+    const user = tokenToUser.get(socket.token);
+    if (user) {
+      // 缓存到socket避免重复查询
+      socket.username = user.username;
+      socket.role = user.role;
+      return user;
+    }
+  }
+  
+  // 方法3: 如果有hciUser属性，直接使用
+  if (socket.hciUser) {
+    return socket.hciUser;
+  }
+  
+  return null;
+}
+
 function requireRole(role) {
   return (req, res, next) => {
     const user = getCurrentUser(req);
@@ -1870,6 +1904,127 @@ function requirePerm(...perms) {
 }
 
 // verifyPassword removed — use verifyUserPassword from user store
+
+// ============================================
+// Session Ownership Management (多用户会话隔离)
+// ============================================
+
+/**
+ * 获取会话归属文件路径
+ */
+function getSessionOwnershipPath() {
+  return path.join(CONTROL_STATE_DIR, 'session-ownership.json');
+}
+
+/**
+ * 加载会话归属映射 { sessionId: username }
+ */
+function loadSessionOwnership() {
+  try {
+    const ownershipPath = getSessionOwnershipPath();
+    if (fs.existsSync(ownershipPath)) {
+      return JSON.parse(fs.readFileSync(ownershipPath, 'utf8'));
+    }
+    return {};
+  } catch (e) {
+    console.warn('[Session Ownership] Failed to load:', e.message);
+    return {};
+  }
+}
+
+/**
+ * 保存会话归属映射
+ */
+function saveSessionOwnership(ownership) {
+  try {
+    const dir = path.dirname(getSessionOwnershipPath());
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(getSessionOwnershipPath(), JSON.stringify(ownership, null, 2), 'utf8');
+  } catch (e) {
+    console.error('[Session Ownership] Failed to save:', e.message);
+  }
+}
+
+/**
+ * 检查会话是否属于指定用户
+ * @param {string} sessionId - 会话ID
+ * @param {string} username - 用户名
+ * @returns {boolean} 是否属于该用户
+ */
+function checkSessionOwnership(sessionId, username) {
+  if (!sessionId || !username) return false;
+  
+  const ownership = loadSessionOwnership();
+  const owner = ownership[sessionId];
+  
+  // 如果没有记录，默认允许访问（兼容旧数据）
+  // 或者可以选择：没有记录则拒绝访问（更安全）
+  // 这里选择：没有记录则允许（向后兼容）
+  if (!owner) return true;
+  
+  return owner === username;
+}
+
+/**
+ * 设置会话归属（创建会话时调用）
+ * @param {string} sessionId - 会话ID
+ * @param {string} username - 用户名
+ */
+function setSessionOwnership(sessionId, username) {
+  if (!sessionId || !username) return;
+  
+  const ownership = loadSessionOwnership();
+  ownership[sessionId] = username;
+  saveSessionOwnership(ownership);
+  
+  console.log(`[Session Ownership] ${sessionId.slice(0,12)}... → ${username}`);
+}
+
+/**
+ * 移除会话归属（删除会话时调用）
+ * @param {string} sessionId - 会话ID
+ */
+function removeSessionOwnership(sessionId) {
+  if (!sessionId) return;
+  
+  const ownership = loadSessionOwnership();
+  delete ownership[sessionId];
+  saveSessionOwnership(ownership);
+  
+  console.log(`[Session Ownership] Removed: ${sessionId.slice(0,12)}...`);
+}
+
+/**
+ * 批量设置会话归属（用于迁移或初始化）
+ * @param {Object} mappings - { sessionId1: user1, sessionId2: user2, ... }
+ */
+function batchSetSessionOwnership(mappings) {
+  const ownership = loadSessionOwnership();
+  Object.assign(ownership, mappings);
+  saveSessionOwnership(ownership);
+  console.log(`[Session Ownership] Batch updated: ${Object.keys(mappings).length} sessions`);
+}
+
+/**
+ * 获取用户的所有会话ID
+ * @param {string} username - 用户名
+ * @returns {string[]} 会话ID数组
+ */
+function getUserSessionIds(username) {
+  if (!username) return [];
+  
+  const ownership = loadSessionOwnership();
+  return Object.keys(ownership).filter(sid => ownership[sid] === username);
+}
+
+/**
+ * 获取用户的会话数量
+ * @param {string} username - 用户名
+ * @returns {number} 会话数量
+ */
+function getUserSessionCount(username) {
+  return getUserSessionIds(username).length;
+}
 
 // ============================================
 // Auth API Routes
@@ -2043,6 +2198,425 @@ app.post('/api/users/:username/reset-password', requireRole('admin'), requireCsr
 app.get('/api/audit', requireRole('admin'), (req, res) => {
   const limit = Math.min(parseInt(req.query.limit || '100', 10), 500);
   res.json({ ok: true, entries: getAuditLog(limit) });
+});
+
+// ============================================
+// Session Ownership API (管理员管理会话归属)
+// ============================================
+
+/**
+ * 获取所有会话归属信息（仅管理员）
+ * GET /api/session-ownership
+ */
+app.get('/api/session-ownership', requireAuth, requireRole('admin'), (req, res) => {
+  try {
+    const ownership = loadSessionOwnership();
+    
+    // 统计每个用户的会话数量
+    const userStats = {};
+    Object.values(ownership).forEach(username => {
+      userStats[username] = (userStats[username] || 0) + 1;
+    });
+    
+    res.json({
+      ok: true,
+      totalSessions: Object.keys(ownership).length,
+      ownership,  // 完整映射 { sessionId: username }
+      userStats    // 用户统计 { username: sessionCount }
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 手动设置会话归属（仅管理员）
+ * POST /api/session-ownership
+ * Body: { sessionId, username }
+ */
+app.post('/api/session-ownership', requireAuth, requireRole('admin'), requireCsrf, (req, res) => {
+  try {
+    const { sessionId, username } = req.body || {};
+    
+    if (!sessionId || !username) {
+      return res.status(400).json({ ok: false, error: '缺少必要参数: sessionId 和 username' });
+    }
+    
+    setSessionOwnership(sessionId, username);
+    
+    audit(
+      req.hciUser?.username || 'admin',
+      'admin',
+      'SESSION_OWNERSHIP_SET',
+      `设置会话 ${sessionId.slice(0,12)}... 归属于 ${username}`
+    );
+    
+    addNotification('success', `已将会话分配给用户: ${username}`);
+    
+    res.json({ ok: true, message: `会话归属已设置为 ${username}` });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 批量设置会话归属（仅管理员）
+ * POST /api/session-ownership/batch
+ * Body: { mappings: { sessionId1: user1, sessionId2: user2, ... } }
+ */
+app.post('/api/session-ownership/batch', requireAuth, requireRole('admin'), requireCsrf, (req, res) => {
+  try {
+    const { mappings } = req.body || {};
+    
+    if (!mappings || typeof mappings !== 'object' || Object.keys(mappings).length === 0) {
+      return res.status(400).json({ ok: false, error: '缺少 mappings 参数' });
+    }
+    
+    batchSetSessionOwnership(mappings);
+    
+    audit(
+      req.hciUser?.username || 'admin',
+      'admin',
+      'SESSION_OWNERSHIP_BATCH',
+      `批量设置 ${Object.keys(mappings).length} 个会话的归属`
+    );
+    
+    addNotification('success', `已批量设置 ${Object.keys(mappings).length} 个会话的归属`);
+    
+    res.json({ 
+      ok: true, 
+      message: `成功设置 ${Object.keys(mappings).length} 个会话的归属`,
+      count: Object.keys(mappings).length
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 获取指定用户的会话列表
+ * GET /api/users/:username/sessions
+ */
+app.get('/api/users/:username/sessions', requireAuth, (req, res) => {
+  try {
+    const targetUsername = req.params.username;
+    const currentUser = getCurrentUser(req);
+    
+    // 权限检查：只能查看自己的会话，或者管理员可以查看任何人
+    if (!currentUser) {
+      return res.status(401).json({ ok: false, error: '未认证' });
+    }
+    
+    if (currentUser.role !== 'admin' && currentUser.username !== targetUsername) {
+      return res.status(403).json({ ok: false, error: '权限不足：只能查看自己的会话' });
+    }
+    
+    const sessionIds = getUserSessionIds(targetUsername);
+    
+    res.json({
+      ok: true,
+      username: targetUsername,
+      sessionCount: sessionIds.length,
+      sessionIds
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 获取当前登录用户的会话统计
+ * GET /api/my-sessions
+ */
+app.get('/api/my-sessions', requireAuth, (req, res) => {
+  try {
+    const user = getCurrentUser(req);
+    if (!user) {
+      return res.status(401).json({ ok: false, error: '未认证' });
+    }
+    
+    const sessionIds = getUserSessionIds(user.username);
+    
+    res.json({
+      ok: true,
+      username: user.username,
+      sessionCount: sessionIds.length,
+      sessionIds
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+// ============================================
+// Skill Ownership Management (技能归属管理 - 多用户技能隔离)
+// ============================================
+
+/**
+ * 获取技能归属文件路径
+ */
+function getSkillOwnershipPath() {
+  return path.join(CONTROL_STATE_DIR, 'skill-ownership.json');
+}
+
+/**
+ * 加载技能归属映射 { skillName: username }
+ */
+function loadSkillOwnership() {
+  try {
+    const ownershipPath = getSkillOwnershipPath();
+    if (fs.existsSync(ownershipPath)) {
+      return JSON.parse(fs.readFileSync(ownershipPath, 'utf8'));
+    }
+    return {};
+  } catch (e) {
+    console.warn('[Skill Ownership] Failed to load:', e.message);
+    return {};
+  }
+}
+
+/**
+ * 保存技能归属映射
+ */
+function saveSkillOwnership(ownership) {
+  try {
+    const dir = path.dirname(getSkillOwnershipPath());
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(getSkillOwnershipPath(), JSON.stringify(ownership, null, 2), 'utf8');
+  } catch (e) {
+    console.error('[Skill Ownership] Failed to save:', e.message);
+  }
+}
+
+/**
+ * 检查技能是否属于指定用户
+ * @param {string} skillName - 技能名称
+ * @param {string} username - 用户名
+ * @returns {boolean} 是否属于该用户 (或无记录时允许)
+ */
+function checkSkillOwnership(skillName, username) {
+  if (!skillName || !username) return false;
+  
+  const ownership = loadSkillOwnership();
+  const owner = ownership[skillName];
+  
+  // 如果没有记录，默认允许访问（向后兼容）
+  if (!owner) return true;
+  
+  return owner === username;
+}
+
+/**
+ * 设置技能归属（安装技能时调用）
+ * @param {string} skillName - 技能名称
+ * @param {string} username - 用户名
+ */
+function setSkillOwnership(skillName, username) {
+  if (!skillName || !username) return;
+  
+  const ownership = loadSkillOwnership();
+  ownership[skillName] = username;
+  saveSkillOwnership(ownership);
+  
+  console.log(`[Skill Ownership] ${skillName} → ${username}`);
+}
+
+/**
+ * 移除技能归属（卸载技能时调用）
+ * @param {string} skillName - 技能名称
+ */
+function removeSkillOwnership(skillName) {
+  if (!skillName) return;
+  
+  const ownership = loadSkillOwnership();
+  delete ownership[skillName];
+  saveSkillOwnership(ownership);
+  
+  console.log(`[Skill Ownership] Removed: ${skillName}`);
+}
+
+/**
+ * 获取技能的所有者
+ * @param {string} skillName - 技能名称
+ * @returns {string|null} 用户名或null
+ */
+function getSkillOwner(skillName) {
+  if (!skillName) return null;
+  
+  const ownership = loadSkillOwnership();
+  return ownership[skillName] || null;
+}
+
+/**
+ * 获取用户安装的所有技能列表
+ * @param {string} username - 用户名
+ * @returns {string[]} 技能名称数组
+ */
+function getUserSkills(username) {
+  if (!username) return [];
+  
+  const ownership = loadSkillOwnership();
+  return Object.keys(ownership).filter(skill => ownership[skill] === username);
+}
+
+/**
+ * 获取用户安装的技能数量
+ * @param {string} username - 用户名
+ * @returns {number} 技能数量
+ */
+function getUserSkillCount(username) {
+  return getUserSkills(username).length;
+}
+
+/**
+ * 过滤技能列表：只返回公共技能和指定用户的技能
+ * @param {Array} skills - 完整技能列表
+ * @param {string} username - 用户名
+ * @returns {Array} 过滤后的技能列表
+ */
+function filterUserSkills(skills, username) {
+  if (!skills || !username) return skills || [];
+  
+  // 公共技能类别（所有用户都可以看到）
+  const PUBLIC_CATEGORIES = ['builtin', 'system', 'core'];
+  
+  // 获取用户的技能列表
+  const userSkills = new Set(getUserSkills(username));
+  
+  // 过滤：
+  // 1. 公共类别的技能 → 允许
+  // 2. 用户自己安装的技能 → 允许
+  // 3. 其他人安装的私有技能 → 隐藏
+  return skills.filter(skill => {
+    // 公共技能始终显示
+    if (PUBLIC_CATEGORIES.includes(skill.category?.toLowerCase())) {
+      return true;
+    }
+    
+    // 用户自己的技能显示
+    if (userSkills.has(skill.name)) {
+      return true;
+    }
+    
+    // 无归属记录的技能，默认显示（向后兼容）
+    const owner = getSkillOwner(skill.name);
+    if (!owner) {
+      return true;  // 没有记录的旧技能允许显示
+    }
+    
+    return false;  // 其他人的私有技能隐藏
+  });
+}
+
+// ============================================
+// Skill Ownership API (管理员管理技能归属)
+// ============================================
+
+/**
+ * 获取所有技能归属信息（仅管理员）
+ * GET /api/skill-ownership
+ */
+app.get('/api/skill-ownership', requireAuth, requireRole('admin'), (req, res) => {
+  try {
+    const ownership = loadSkillOwnership();
+    
+    // 统计每个用户的技能数量
+    const userStats = {};
+    Object.values(ownership).forEach(username => {
+      userStats[username] = (userStats[username] || 0) + 1;
+    });
+    
+    res.json({
+      ok: true,
+      totalSkills: Object.keys(ownership).length,
+      ownership,  // 完整映射 { skillName: username }
+      userStats    // 用户统计 { username: skillCount }
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 手动设置技能归属（仅管理员）
+ */
+app.post('/api/skill-ownership', requireAuth, requireRole('admin'), requireCsrf, (req, res) => {
+  try {
+    const { skillName, username } = req.body || {};
+    
+    if (!skillName || !username) {
+      return res.status(400).json({ ok: false, error: '缺少必要参数' });
+    }
+    
+    setSkillOwnership(skillName, username);
+    
+    audit(req.hciUser?.username || 'admin', 'admin', 'SKILL_OWNERSHIP_SET', `设置技能 ${skillName} → ${username}`);
+    addNotification('success', `已将技能分配给用户: ${username}`);
+    
+    res.json({ ok: true, message: `技能归属已设置为 ${username}` });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 批量设置技能归属（仅管理员）
+ */
+app.post('/api/skill-ownership/batch', requireAuth, requireRole('admin'), requireCsrf, (req, res) => {
+  try {
+    const { mappings } = req.body || {};
+    
+    if (!mappings || typeof mappings !== 'object') {
+      return res.status(400).json({ ok: false, error: '缺少mappings参数' });
+    }
+    
+    const ownership = loadSkillOwnership();
+    Object.assign(ownership, mappings);
+    saveSkillOwnership(ownership);
+    
+    const count = Object.keys(mappings).length;
+    audit(req.hciUser?.username || 'admin', 'admin', 'SKILL_OWNERSHIP_BATCH', `批量设置${count}个技能归属`);
+    addNotification('success', `已批量设置 ${count} 个技能的归属`);
+    
+    res.json({ ok: true, message: `成功设置 ${count} 个技能的归属`, count });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 获取指定用户的技能列表
+ */
+app.get('/api/users/:username/skills', requireAuth, (req, res) => {
+  try {
+    const targetUsername = req.params.username;
+    const currentUser = getCurrentUser(req);
+    
+    if (!currentUser) return res.status(401).json({ ok: false, error: '未认证' });
+    if (currentUser.role !== 'admin' && currentUser.username !== targetUsername) {
+      return res.status(403).json({ ok: false, error: '权限不足' });
+    }
+    
+    const skills = getUserSkills(targetUsername);
+    res.json({ ok: true, username: targetUsername, skillCount: skills.length, skills });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+/**
+ * 获取当前用户的技能统计
+ */
+app.get('/api/my-skills', requireAuth, (req, res) => {
+  try {
+    const user = getCurrentUser(req);
+    if (!user) return res.status(401).json({ ok: false, error: '未认证' });
+    
+    const skills = getUserSkills(user.username);
+    res.json({ ok: true, username: user.username, skillCount: skills.length, skills });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
 });
 
 // ============================================
@@ -2268,16 +2842,52 @@ app.get('/api/dashboard-state', requireAuth, async (req, res) => {
   res.json(await buildDashboardState(true));
 });
 
-app.get('/api/sessions', requireAuth, async (req, res) => {
+app.get('/api/sessions', requireAuth, requirePerm('sessions.view'), async (req, res) => {
   // Short list for sidebar — limit 10, cached 10s
-  const data = await getSessions();
+  // 权限控制: 普通用户只能看到自己的会话
+  let data = await getSessions();
+  
+  const user = getCurrentUser(req);
+  if (user && user.role !== 'admin') {
+    // 非admin用户：过滤只显示当前用户的会话
+    // 会话归属通过 session_ownership.json 管理
+    try {
+      const ownershipPath = path.join(CONTROL_STATE_DIR, 'session-ownership.json');
+      if (fs.existsSync(ownershipPath)) {
+        const ownership = JSON.parse(fs.readFileSync(ownershipPath, 'utf8'));
+        const userSessions = Object.keys(ownership).filter(sid => ownership[sid] === user.username);
+        data = data.filter(s => userSessions.includes(s.id || s.session_id));
+      }
+    } catch (e) {
+      // 如果读取失败，返回空列表（安全优先）
+      console.warn('[Session Filter] Failed to load ownership:', e.message);
+      data = [];
+    }
+  }
+  
   res.json({ sessions: data, cachedAt: hermesSidebarSessionsCache.at });
 });
 
-app.get('/api/all-sessions', requireAuth, async (req, res) => {
+app.get('/api/all-sessions', requireAuth, requirePerm('sessions.view'), async (req, res) => {
   // Sessions list — can filter by profile
   const profile = sanitizeProfileName(req.query.profile) || undefined;
-  const data = await getAllSessions(profile);
+  let data = await getAllSessions(profile);
+  
+  // 权限控制: 普通用户只能看到自己的会话
+  const user = getCurrentUser(req);
+  if (user && user.role !== 'admin') {
+    try {
+      const ownershipPath = path.join(CONTROL_STATE_DIR, 'session-ownership.json');
+      if (fs.existsSync(ownershipPath)) {
+        const ownership = JSON.parse(fs.readFileSync(ownershipPath, 'utf8'));
+        const userSessions = Object.keys(ownership).filter(sid => ownership[sid] === user.username);
+        data = data.filter(s => userSessions.includes(s.id || s.session_id));
+      }
+    } catch (e) {
+      data = [];
+    }
+  }
+  
   res.json({ ok: true, sessions: data, cachedAt: hermesAllSessionsCache.at });
 });
 
@@ -3382,16 +3992,17 @@ app.get('/api/auth/providers', requireRole('admin'), async (req, res) => {
   }
 });
 
-// Skills list
-app.get('/api/skills', requireAuth, async (req, res) => {
+// Skills list - 浏览已安装技能
+app.get('/api/skills', requireAuth, requirePerm('skills.browse'), async (req, res) => {
   try {
+    // 权限控制: 普通用户只能看到自己安装的技能
+    const user = getCurrentUser(req);
+    
     const raw = await shell('hermes skills list 2>&1');
     const lines = raw.split('\n');
     const skills = [];
     for (const line of lines) {
-      // Only parse data rows that start with │
       if (!line.trim().startsWith('│')) continue;
-      // Split by │ and clean each cell
       const cells = line.split('│').map(c => c.trim()).filter((c, i) => i > 0);
       if (cells.length >= 2 && cells[0]) {
         skills.push({
@@ -3403,7 +4014,14 @@ app.get('/api/skills', requireAuth, async (req, res) => {
         });
       }
     }
-    res.json({ ok: true, skills });
+    
+    // 如果不是admin，过滤只显示公共技能和用户自己的技能
+    let filteredSkills = skills;
+    if (user && user.role !== 'admin') {
+      filteredSkills = filterUserSkills(skills, user.username);
+    }
+    
+    res.json({ ok: true, skills: filteredSkills });
   } catch (e) {
     res.json({ ok: true, skills: [] });
   }
@@ -3756,8 +4374,8 @@ app.get('/api/memory/:profile', requireAuth, async (req, res) => {
 });
 
 // Profiles list (for skill install picker)
-// Skills browse (paginated)
-app.get('/api/skills/browse/:page', requireAuth, async (req, res) => {
+// Skills browse (paginated) - 浏览技能市场
+app.get('/api/skills/browse/:page', requireAuth, requirePerm('skills.browse'), async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.params.page) || 1);
     const output = await execHermes(['skills', 'browse', '--page', String(page)], 15000);
@@ -3768,7 +4386,7 @@ app.get('/api/skills/browse/:page', requireAuth, async (req, res) => {
 });
 
 // Skills search — use execHermes to prevent shell injection
-app.get('/api/skills/search/:query', requireAuth, async (req, res) => {
+app.get('/api/skills/search/:query', requireAuth, requirePerm('skills.browse'), async (req, res) => {
   try {
     const query = decodeURIComponent(req.params.query);
     const output = await execHermes(['skills', 'search', query], 15000);
@@ -3798,7 +4416,7 @@ app.get('/api/skills/search/:query', requireAuth, async (req, res) => {
 });
 
 // Skills inspect (preview) — use execHermes to prevent shell injection
-app.get('/api/skills/inspect/:name', requireAuth, async (req, res) => {
+app.get('/api/skills/inspect/:name', requireAuth, requirePerm('skills.browse'), async (req, res) => {
   try {
     const name = decodeURIComponent(req.params.name);
     const output = await execHermes(['skills', 'inspect', name], 15000);
@@ -3809,7 +4427,7 @@ app.get('/api/skills/inspect/:name', requireAuth, async (req, res) => {
 });
 
 // Skills list (installed for a profile)
-app.get('/api/skills/list/:profile', requireAuth, async (req, res) => {
+app.get('/api/skills/list/:profile', requireAuth, requirePerm('skills.browse'), async (req, res) => {
   try {
     const profile = sanitizeProfileName(req.params.profile);
     if (!profile) return res.status(400).json({ ok: false, error: 'invalid profile name' });
@@ -3821,14 +4439,32 @@ app.get('/api/skills/list/:profile', requireAuth, async (req, res) => {
   }
 });
 
-// Skills install (with profile picker)
-app.post('/api/skills/install', requireRole('admin'), requireCsrf, async (req, res) => {
+// Skills install (with profile picker) - 允许有 skills.install 权限的用户
+app.post('/api/skills/install', requireAuth, requireCsrf, requirePerm('skills.install'), async (req, res) => {
   try {
     const { skill, profile } = req.body || {};
-    if (!skill) return res.status(400).json({ ok: false, error: 'skill name required' });
-    if (!/^[\w.\-]+$/.test(skill)) return res.status(400).json({ ok: false, error: 'invalid skill name' });
+    if (!skill) return res.status(400).json({ ok: false, error: '技能名称不能为空' });
+    if (!/^[\w.\-]+$/.test(skill)) return res.status(400).json({ ok: false, error: '无效的技能名称' });
+    
+    // 权限检查: 记录谁安装了这个技能
+    const user = getCurrentUser(req);
     const profArg = profile ? ['-p', sanitizeProfileName(profile)] : [];
     const output = await execHermes([...profArg, 'skills', 'install', skill, '--yes'], 30000);
+    
+    // 记录技能归属
+    if (user && !output.includes('error')) {
+      setSkillOwnership(skill, user.username);
+      
+      audit(
+        user.username,
+        user.role,
+        'SKILL_INSTALL',
+        `安装技能: ${skill}`
+      );
+      
+      addNotification('success', `技能 ${skill} 安装成功`);
+    }
+    
     const success = !output.includes('error') && !output.includes('Error');
     res.json({ ok: success, output });
   } catch (e) {
@@ -3836,15 +4472,46 @@ app.post('/api/skills/install', requireRole('admin'), requireCsrf, async (req, r
   }
 });
 
-// Skills uninstall
-app.post('/api/skills/uninstall', requireRole('admin'), requireCsrf, async (req, res) => {
+// Skills uninstall - 允许有 skills.install 权限的用户卸载自己安装的技能
+app.post('/api/skills/uninstall', requireAuth, requireCsrf, requirePerm('skills.install'), async (req, res) => {
   try {
     const { skill, profile } = req.body || {};
-    if (!skill) return res.status(400).json({ ok: false, error: 'skill name required' });
+    if (!skill) return res.status(400).json({ ok: false, error: '技能名称不能为空' });
     // Sanitize skill name — only allow safe characters to prevent command injection
-    if (!/^[\w.\-]+$/.test(skill)) return res.status(400).json({ ok: false, error: 'invalid skill name' });
+    if (!/^[\w.\-]+$/.test(skill)) return res.status(400).json({ ok: false, error: '无效的技能名称' });
+    
+    // 权限检查: 非admin只能卸载自己安装的技能
+    const user = getCurrentUser(req);
+    if (user && user.role !== 'admin') {
+      const owner = getSkillOwner(skill);
+      if (owner && owner !== user.username) {
+        // 如果有归属记录且不是自己的，拒绝卸载
+        audit(user.username, user.role, 'SKILL_UNINSTALL_DENIED', `尝试卸载他人的技能: ${skill}`);
+        return res.status(403).json({ 
+          ok: false, 
+          error: '权限不足：您只能卸载自己安装的技能',
+          owner: owner 
+        });
+      }
+    }
+    
     const profArg = profile ? ['-p', sanitizeProfileName(profile)] : [];
     const output = await execHermes([...profArg, 'skills', 'uninstall', skill], 15000, 'y\n');
+    
+    // 记录审计日志和清理归属
+    if (user && !output.includes('error')) {
+      removeSkillOwnership(skill);
+      
+      audit(
+        user.username,
+        user.role,
+        'SKILL_UNINSTALL',
+        `卸载技能: ${skill}`
+      );
+      
+      addNotification('info', `技能 ${skill} 已卸载`);
+    }
+    
     res.json({ ok: true, output });
   } catch (e) {
     res.json({ ok: false, error: e.message });
@@ -4112,10 +4779,19 @@ app.post('/api/hci-restart', requireRole('admin'), requireCsrf, (req, res) => {
 });
 
 // Session rename
-app.post('/api/sessions/:id/rename', requireCsrf, async (req, res) => {
+app.post('/api/sessions/:id/rename', requireAuth, requireCsrf, requirePerm('chat.manage'), async (req, res) => {
   try {
     const sessionId = sanitizeSessionId(req.params.id);
     if (!sessionId) return res.status(400).json({ ok: false, error: 'invalid session id' });
+    
+    // 权限检查：验证用户是否有权操作此会话
+    const user = getCurrentUser(req);
+    if (user && user.role !== 'admin') {
+      if (!checkSessionOwnership(sessionId, user.username)) {
+        return res.status(403).json({ ok: false, error: '您没有权限操作此会话' });
+      }
+    }
+    
     const title = sanitizeTitle(req.body?.title);
     if (!title) return res.status(400).json({ ok: false, error: 'invalid title (allowed: a-z, A-Z, 0-9, spaces, basic punctuation)' });
     const profile = req.body?.profile || '';
@@ -4125,7 +4801,7 @@ app.post('/api/sessions/:id/rename', requireCsrf, async (req, res) => {
     // Invalidate sessions cache so sidebar refresh picks up the rename
     hermesAllSessionsCache = { at: 0, data: [], key: '' };
     audit(req.hciUser?.username || 'unknown', req.hciUser?.role || 'unknown', 'SESSION_RENAME', `${req.params.id} → ${title}`);
-    addNotification('info', `Session renamed: ${sessionId.slice(0, 12)}… → ${title}`);
+    addNotification('info', `会话已重命名: ${sessionId.slice(0, 12)}… → ${title}`);
     res.json({ ok: true, output });
   } catch (e) {
     res.json({ ok: false, error: e.message });
@@ -4133,10 +4809,19 @@ app.post('/api/sessions/:id/rename', requireCsrf, async (req, res) => {
 });
 
 // Session export
-app.get('/api/sessions/:id/export', requireAuth, async (req, res) => {
+app.get('/api/sessions/:id/export', requireAuth, requirePerm('sessions.view'), async (req, res) => {
   try {
     const sessionId = sanitizeSessionId(req.params.id);
     if (!sessionId) return res.status(400).json({ ok: false, error: 'invalid session id' });
+    
+    // 权限检查：验证用户是否有权查看此会话
+    const user = getCurrentUser(req);
+    if (user && user.role !== 'admin') {
+      if (!checkSessionOwnership(sessionId, user.username)) {
+        return res.status(403).json({ ok: false, error: '您没有权限导出此会话' });
+      }
+    }
+    
     const tmpFile = `/tmp/session-${crypto.randomUUID()}.jsonl`;
     const output = await execHermes(['sessions', 'export', tmpFile, '--session-id', sessionId]);
     const data = await fs.promises.readFile(tmpFile, 'utf8').catch(() => output);
@@ -4149,10 +4834,18 @@ app.get('/api/sessions/:id/export', requireAuth, async (req, res) => {
 
 // Session messages — Phase 1: Message Viewer
 
-app.get('/api/sessions/:id/messages', requireAuth, (req, res) => {
+app.get('/api/sessions/:id/messages', requireAuth, requirePerm('sessions.messages'), (req, res) => {
   try {
     const sessionId = sanitizeSessionId(req.params.id);
     if (!sessionId) return res.status(400).json({ ok: false, error: 'invalid session id' });
+    
+    // 权限检查：验证用户是否有权查看此会话消息
+    const user = getCurrentUser(req);
+    if (user && user.role !== 'admin') {
+      if (!checkSessionOwnership(sessionId, user.username)) {
+        return res.status(403).json({ ok: false, error: '您没有权限查看此会话' });
+      }
+    }
 
     // Resolve profile-aware state.db path
     const profile = sanitizeProfileName(req.query.profile);
@@ -4203,17 +4896,28 @@ app.get('/api/sessions/:id/messages', requireAuth, (req, res) => {
 });
 
 // Session delete
-app.delete('/api/sessions/:id', requireCsrf, async (req, res) => {
+app.delete('/api/sessions/:id', requireAuth, requireCsrf, requirePerm('sessions.delete'), async (req, res) => {
   try {
     const sessionId = sanitizeSessionId(req.params.id);
     if (!sessionId) return res.status(400).json({ ok: false, error: 'invalid session id' });
+    
+    // 权限检查：验证用户是否有权删除此会话
+    const user = getCurrentUser(req);
+    if (user && user.role !== 'admin') {
+      if (!checkSessionOwnership(sessionId, user.username)) {
+        return res.status(403).json({ ok: false, error: '您没有权限删除此会话' });
+      }
+    }
+    
     const profile = req.body?.profile || req.query?.profile || '';
     const profileFlag = profile ? `-p ${sanitizeProfileName(profile)} ` : '';
     const output = await shell(`hermes ${profileFlag}sessions delete --yes ${sessionId} 2>&1`);
     // Invalidate sessions cache so sidebar refresh picks up the deletion
     hermesAllSessionsCache = { at: 0, data: [], key: '' };
     audit(req.hciUser?.username || 'unknown', req.hciUser?.role || 'unknown', 'SESSION_DELETE', req.params.id);
-    addNotification('info', `Session deleted: ${sessionId.slice(0, 12)}…`);
+    addNotification('info', `会话已删除: ${sessionId.slice(0, 12)}…`);
+    // 清理会话归属记录
+    removeSessionOwnership(sessionId);
     res.json({ ok: true, output });
   } catch (e) {
     res.json({ ok: false, error: e.message });
@@ -4221,7 +4925,7 @@ app.delete('/api/sessions/:id', requireCsrf, async (req, res) => {
 });
 
 // Session stats
-app.get('/api/sessions/stats', requireAuth, async (req, res) => {
+app.get('/api/sessions/stats', requireAuth, requirePerm('usage.view'), async (req, res) => {
   try {
     const output = await shell('hermes sessions stats 2>&1');
     res.json({ ok: true, stats: output });
@@ -5140,6 +5844,12 @@ wss.on('connection', async (socket, req) => {
         try {
           const result = await bridge.chatStart(msg);
           socket.tuiSessionId = result.session_id;
+          
+          // ✅ 自动记录会话归属
+          const user = getCurrentUserFromSocket(socket);
+          if (user && result.session_id) {
+            setSessionOwnership(result.session_id, user.username);
+          }
         } catch (err) {
           socket.send(JSON.stringify({ type: 'chat.error', error: err.message }));
         }
@@ -5241,3 +5951,4 @@ process.on('uncaughtException', (err) => {
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGHUP', () => shutdown('SIGHUP'));

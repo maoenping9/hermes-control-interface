@@ -141,8 +141,19 @@ const PERMISSIONS = [
 const PRESET_PERMISSIONS = {
   admin: PERMISSIONS.reduce((acc, p) => { acc[p] = true; return acc; }, {}),
   viewer: {
-    'sessions.view': true, 'sessions.messages': true, 'chat.use': true,
-    'logs.view': true, 'usage.view': true, 'skills.browse': true, 'files.read': true,
+    // 对话功能 - 正常对话
+    'sessions.view': true,
+    'sessions.messages': true,
+    'chat.use': true,
+    'chat.manage': true,
+    // 记录留存 - 查看历史会话和消息
+    'logs.view': true,
+    'usage.view': true,
+    // 技能中心 - 浏览和安装技能
+    'skills.browse': true,
+    'skills.install': true,
+    // 基础文件访问
+    'files.read': true,
   },
   custom: {},
 };

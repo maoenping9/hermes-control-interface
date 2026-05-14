@@ -1,70 +1,66 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#1a1a2e" />
-  <title>Hermes Control Interface</title>
+  <title>Hermes 控制面板</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon-Bkag5KeL.svg" />
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/github-dark.min.css" crossorigin="anonymous">
-  <script type="module" crossorigin src="/assets/index-B6PrWp6i.js"></script>
-  <link rel="stylesheet" crossorigin href="/assets/index-CkBYflNC.css">
+  <script type="module" crossorigin src="/assets/index-VIjhlkua.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-DZzaQCdI.css">
 </head>
 <body>
-  <!-- Login Overlay (shown before auth) -->
+  <!-- 登录遮罩层 (认证前显示) -->
   <div id="login-overlay" class="overlay">
     <div class="login-card">
-      <div class="login-brand">Hermes Control Interface</div>
-      <div class="login-sub" id="login-sub">Enter credentials to continue</div>
+      <div class="login-brand">Hermes 控制面板</div>
+      <div class="login-sub" id="login-sub">请输入凭据以继续</div>
       <form id="login-form" class="login-form">
-        <input id="login-username" type="text" placeholder="Username" autocomplete="username" />
-        <input id="login-password" type="password" placeholder="Password" autocomplete="current-password" />
-        <button type="submit" class="btn btn-primary">unlock</button>
+        <input id="login-username" type="text" placeholder="用户名" autocomplete="username" />
+        <input id="login-password" type="password" placeholder="密码" autocomplete="current-password" />
+        <button type="submit" class="btn btn-primary">解锁</button>
       </form>
-      <!-- First-run: Create Admin -->
+      <!-- 首次运行：创建管理员 -->
       <form id="setup-form" class="login-form" style="display:none;">
-        <div class="login-sub">First run — create admin account</div>
-        <input id="setup-username" type="text" placeholder="Username" autocomplete="username" />
-        <input id="setup-password" type="password" placeholder="Password (min 8 chars)" autocomplete="new-password" />
-        <input id="setup-password-confirm" type="password" placeholder="Confirm password" autocomplete="new-password" />
-        <button type="submit" class="btn btn-primary">create admin</button>
+        <div class="login-sub">首次运行 — 创建管理员账号</div>
+        <input id="setup-username" type="text" placeholder="用户名" autocomplete="username" />
+        <input id="setup-password" type="password" placeholder="密码 (至少8位)" autocomplete="new-password" />
+        <input id="setup-password-confirm" type="password" placeholder="确认密码" autocomplete="new-password" />
+        <button type="submit" class="btn btn-primary">创建管理员</button>
       </form>
       <div id="login-error" class="login-error"></div>
     </div>
   </div>
 
-  <!-- Main App (hidden until auth) -->
+  <!-- 主应用 (认证前隐藏) -->
   <div id="app" style="display:none;">
-    <!-- Top Nav -->
+    <!-- 顶部导航 -->
     <header id="topbar">
       <div class="topbar-left">
-        <button class="nav-toggle" id="nav-toggle" aria-label="Toggle menu">☰</button>
+        <button class="nav-toggle" id="nav-toggle" aria-label="切换菜单">☰</button>
         <img src="/assets/hermes-icon-BhPDiZ8G.svg" alt="Hermes" class="brand-logo" />
-        <div class="brand-sub">Hermes Control Interface</div>
+        <div class="brand-sub">Hermes 控制面板</div>
       </div>
       <nav class="topbar-nav" id="nav">
-        <a href="#home" class="nav-link active" data-page="home">Home</a>
-        <a href="#agents" class="nav-link" data-page="agents">Agents</a>
-        <a href="#usage" class="nav-link" data-page="usage">Usage</a>
-        <a href="#skills" class="nav-link" data-page="skills">Skills</a>
-<a href="#chat" class="nav-link" data-page="chat">Chat</a>
-<a href="#logs" class="nav-link" data-page="logs">Logs</a>
-<a href="#mon" class="nav-link" data-page="mon">Monitor</a>
-<a href="#maintenance" class="nav-link" data-page="maintenance">Maintenance</a>
-<a href="#files" class="nav-link" data-page="files">Files</a>
-<a href="#office" class="nav-link" data-page="office">Office</a>
+        <a href="#home" class="nav-link active" data-page="home">首页</a>
+        <a href="#agents" class="nav-link" data-page="agents">智能体</a>
+        <a href="#usage" class="nav-link" data-page="usage">使用统计</a>
+        <a href="#skills" class="nav-link" data-page="skills">技能中心</a>
+<a href="#chat" class="nav-link" data-page="chat">聊天</a>
+<a href="#logs" class="nav-link" data-page="logs">日志</a>
+<a href="#mon" class="nav-link" data-page="mon">监控</a>
+<a href="#maintenance" class="nav-link" data-page="maintenance">维护</a>
+<a href="#files" class="nav-link" data-page="files">文件</a>
+<a href="#office" class="nav-link" data-page="office">工作台</a>
 </nav>
       <div class="topbar-right">
-        <button class="icon-btn" id="notif-btn" title="Notifications">
+        <button class="icon-btn" id="notif-btn" title="通知">
           <span class="notif-icon">🔔</span>
           <span class="notif-badge" id="notif-badge" style="display:none;">0</span>
         </button>
-        <button class="icon-btn" id="theme-toggle" title="Toggle theme">
+        <button class="icon-btn" id="theme-toggle" title="切换主题">
           <span id="theme-icon">🌙</span>
         </button>
         <div class="user-menu" id="user-menu">
@@ -73,28 +69,28 @@
             <span class="user-role" id="user-role">admin</span>
           </button>
           <div class="user-dropdown" id="user-dropdown" style="display:none;">
-            <button class="dropdown-item" id="users-mgmt-btn" style="display:none;">👥 User Management</button>
-            <button class="dropdown-item" id="change-password-btn">Change Password</button>
-            <button class="dropdown-item" id="logout-btn">Logout</button>
+            <button class="dropdown-item" id="users-mgmt-btn" style="display:none;">👥 用户管理</button>
+            <button class="dropdown-item" id="change-password-btn">修改密码</button>
+            <button class="dropdown-item" id="logout-btn">退出登录</button>
           </div>
         </div>
       </div>
     </header>
 
-    <!-- Notification Dropdown -->
+    <!-- 通知下拉菜单 -->
     <div id="notif-dropdown" class="notif-dropdown" style="display:none;">
       <div class="notif-header">
-        <span>Notifications</span>
-        <button class="btn-link" id="notif-clear">Clear all</button>
+        <span>通知</span>
+        <button class="btn-link" id="notif-clear">清除全部</button>
       </div>
       <div id="notif-list" class="notif-list">
-        <div class="notif-empty">No notifications</div>
+        <div class="notif-empty">暂无通知</div>
       </div>
     </div>
 
-    <!-- Main Content -->
+    <!-- 主内容区域 -->
     <main id="main">
-      <!-- Pages (shown/hidden based on nav) -->
+      <!-- 页面容器 (根据导航显示/隐藏) -->
       <div id="page-home" class="page active"></div>
       <div id="page-mon" class="page"></div>
       <div id="page-agents" class="page"></div>
@@ -110,23 +106,225 @@
     </main>
   </div>
 
-  <!-- Change Password Modal -->
+  <!-- 修改密码弹窗 -->
   <div id="password-modal" class="modal-overlay" style="display:none;">
     <div class="modal-card">
-      <div class="modal-title">Change Password</div>
+      <div class="modal-title">修改密码</div>
       <form id="password-form">
-        <input id="current-password" type="password" placeholder="Current password" autocomplete="current-password" />
-        <input id="new-password" type="password" placeholder="New password (min 8 chars)" autocomplete="new-password" />
-        <input id="confirm-new-password" type="password" placeholder="Confirm new password" autocomplete="new-password" />
+        <input id="current-password" type="password" placeholder="当前密码" autocomplete="current-password" />
+        <input id="new-password" type="password" placeholder="新密码 (至少8位)" autocomplete="new-password" />
+        <input id="confirm-new-password" type="password" placeholder="确认新密码" autocomplete="new-password" />
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" id="password-cancel">Cancel</button>
-          <button type="submit" class="btn btn-primary">Update</button>
+          <button type="button" class="btn btn-ghost" id="password-cancel">取消</button>
+          <button type="submit" class="btn btn-primary">更新</button>
         </div>
       </form>
       <div id="password-error" class="login-error"></div>
     </div>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js" crossorigin="anonymous"></script>
+  <script>
+(function() {
+  const translations = {
+    'Home': '首页', 'Agents': '智能体', 'Usage': '使用统计', 'Skills': '技能中心',
+    'Chat': '聊天', 'Logs': '日志', 'Monitor': '监控', 'Maintenance': '维护',
+    'Files': '文件', 'Office': '工作台',
+    'Send': '发送', 'Stop': '停止', 'Cancel': '取消', 'Delete': '删除', 'Save': '保存',
+    'Update': '更新', 'Close': '关闭', 'Create': '创建', 'Edit': '编辑',
+    'First run — create admin account': '首次运行 — 创建管理员账号',
+    'Enter credentials to continue': '请输入凭据以继续',
+    'unlock': '解锁', 'create admin': '创建管理员',
+    'Login failed': '登录失败', 'Connection error': '连接错误',
+    'Passwords do not match': '两次密码输入不一致',
+    'Password must be at least 8 characters': '密码至少8位',
+    'User Management': '用户管理', 'Change Password': '修改密码', 'Logout': '退出登录',
+    'Notifications': '通知', 'Clear all': '清除全部', 'No notifications': '暂无通知',
+    'Search sessions...': '搜索会话...', '+ New Chat': '+ 新建聊天',
+    'Type a message... (Enter to send)': '输入消息... (Enter发送)',
+    'No conversations yet': '暂无对话', 'Loading...': '加载中...',
+    'Failed to load': '加载失败', 'No messages yet': '暂无消息',
+    'Loading messages...': '加载消息中...',
+    'Session renamed': '会话已重命名', 'Rename failed': '重命名失败',
+    'Session deleted': '会话已删除', 'Delete Session': '删除会话',
+    'Delete this session? This cannot be undone.': '确定删除此会话？此操作不可撤销。',
+    'No session selected': '未选择会话', 'Enter a new title.': '输入新标题。', 'New title': '新标题',
+    'Copied!': '已复制!', 'Copy': '复制',
+    'Keyboard Shortcuts': '键盘快捷键', 'Got it': '知道了',
+    'Set as Default Agent?': '设为默认智能体？', 'Failed to set default': '设置默认失败',
+    'Rename': '重命名', 'Connection lost — response may be incomplete': '连接断开 - 回复可能不完整',
+    'System Health': '系统健康', 'CPU Usage': 'CPU使用率', 'Memory Usage': '内存使用率',
+    'Disk Usage': '磁盘使用率', 'Uptime': '运行时间', 'Agent Overview': '智能体概览',
+    'Active Model': '当前模型', 'Provider': '服务商', 'Gateway Status': 'Gateway状态',
+    'Configured Platforms': '已配置平台', 'API Keys': 'API密钥',
+    'Token Usage (7d)': 'Token使用 (7天)', 'Sessions': '会话数', 'Messages': '消息数',
+    'Total Tokens': 'Token总量', 'Estimated Cost': '预估费用',
+    'Doctor': '系统诊断', 'Run Diagnostics': '运行诊断', 'Diagnostics': '诊断',
+    'Dump': '调试信息', 'Generate Debug Summary': '生成调试报告',
+    'Backup': '备份', 'Create Backup': '创建备份', 'Import': '导入', 'Restart HCI': '重启控制面板',
+    'Users': '用户管理', 'Auth': '认证', 'Audit': '审计日志',
+    'Create User': '创建用户', 'Edit User': '编辑用户', 'Delete User': '删除用户',
+    'Username': '用户名', 'Role': '角色', 'Created': '创建时间', 'Last Login': '最后登录',
+    'Permissions': '权限', 'Reset Password': '重置密码',
+    'New Agent': '新建智能体', 'Clone': '克隆', 'Set Default': '设为默认',
+    'Start': '启动', 'Restart': '重启', 'View Logs': '查看日志',
+    'Profile': '配置', 'Model': '模型', 'Gateway': 'Gateway', 'Status': '状态',
+    'running': '运行中', 'stopped': '已停止',
+    'Today': '今天', 'Last 7d': '最近7天', 'Last 30d': '最近30天', 'Last 90d': '最近90天',
+    'Total Sessions': '总会话数', 'Total Messages': '总消息数', 'Total Cost': '总费用',
+    'Active Hours': '活跃时长', 'Top Tools': '常用工具',
+    'Browse Skills': '浏览技能', 'Install': '安装', 'Uninstall': '卸载', 'Skill': '技能',
+    'Level': '级别', 'Search': '搜索',
+    'File Explorer': '文件浏览器', 'Upload': '上传', 'Download': '下载',
+    'Terminal': '终端', 'Page not found': '页面未找到', 'Error loading page': '加载页面出错',
+    'admin': '管理员', 'viewer': '观察者', 'custom': '自定义',
+    'Gateway health check failed': 'Gateway健康检查失败',
+    'WebSocket connected': 'WebSocket已连接',
+    'WebSocket disconnected — reconnecting...': 'WebSocket已断开 - 正在重连...',
+    'Active': '活跃', 'Inactive': '不活跃', 'Enabled': '已启用', 'Disabled': '已禁用',
+    'Yes': '是', 'No': '否', 'None': '无', 'N/A': '不可用',
+    'Show more': '展开更多', 'Show less': '收起',
+    'Confirm': '确认', 'Are you sure?': '确定吗？', 'This cannot be undone.': '此操作不可撤销。',
+    // 新增：弹窗和表单
+    'Config': '配置', 'Secrets': '密钥', 'Error': '错误', 'Warning': '警告',
+    'Create Cron Job': '创建定时任务', 'Edit Cron Job': '编辑定时任务',
+    'Create Job': '创建任务', 'Save Changes': '保存更改',
+    'Name': '名称', 'Schedule': '调度', 'Prompt': '提示词', 'Prompt (task instruction)': '提示词 (任务指令)',
+    'Deliver': '投递', 'Repeat': '重复', 'Repeat:': '重复:',
+    'Search Results': '搜索结果',
+    'Failed': '失败', 'Failed.': '失败。', 'Failed to': '失败于',
+    'Install failed': '安装失败', 'Search failed': '搜索失败',
+    'No logs': '无日志', 'No output': '无输出',
+    'Failed to load config': '加载配置失败', 'Failed to load metrics': '加载指标失败',
+    'Select file': '选择文件', 'Selected:': '已选择:',
+    'cron': '定时任务', 'Cron': '定时任务',
+    'Create Agent': '创建智能体', 'Delete Agent': '删除智能体',
+    'Set Default Agent': '设为默认智能体',
+    'Pause': '暂停', 'Resume': '恢复', 'Run Now': '立即运行',
+    'Agent': '智能体', 'Agents': '智能体', 'Agent Configuration': '智能体配置',
+    'Session': '会话', 'Sessions': '会话', 'Message': '消息', 'Messages': '消息',
+    'Token': 'Token', 'Tokens': 'Token', 'Cost': '费用',
+    'Platform': '平台', 'Platforms': '平台',
+    'Provider': '服务商', 'Providers': '服务商',
+    'Key': '密钥', 'Keys': '密钥', 'API Key': 'API密钥',
+    'Value': '值', 'Type': '类型',
+    'Settings': '设置', 'Configuration': '配置',
+    'Overview': '概览', 'Dashboard': '仪表盘',
+    'Details': '详情', 'History': '历史',
+    'Active': '活跃', 'Inactive': '未激活',
+    'Online': '在线', 'Offline': '离线',
+    'Success': '成功', 'Success!': '成功！',
+    'Warning': '警告', 'Info': '信息',
+    'Debug': '调试',
+    'Log': '日志', 'Logs': '日志',
+    'Event': '事件', 'Events': '事件',
+    'Time': '时间', 'Timestamp': '时间戳',
+    'Duration': '耗时', 'Duration:': '耗时:',
+    'Size': '大小', 'Path': '路径',
+    'File': '文件', 'Files': '文件', 'Folder': '文件夹',
+    'Directory': '目录', 'Edit File': '编辑文件',
+    'New File': '新建文件', 'New Folder': '新建文件夹',
+    'Refresh': '刷新', 'Reload': '重新加载',
+    'Back': '返回', 'Next': '下一步', 'Previous': '上一步',
+    'Finish': '完成', 'Start': '开始', 'End': '结束',
+    'Loading...': '加载中...', 'Saving...': '保存中...',
+    'Processing...': '处理中...', 'Updating...': '更新中...',
+    'Checking...': '检查中...', 'Installing...': '安装中...',
+    'Uninstalling...': '卸载中...', 'Starting...': '启动中...',
+    'Stopping...': '停止中...', 'Restarting...': '重启中...',
+    'Connected': '已连接', 'Disconnected': '已断开',
+    'Reconnecting...': '重新连接中...',
+    'KB': 'KB', 'MB': 'MB', 'GB': 'GB',
+    'ms': '毫秒', 's': '秒', 'm': '分', 'h': '时', 'd': '天',
+    'seconds': '秒', 'minutes': '分钟', 'hours': '小时', 'days': '天',
+    'ago': '前', 'later': '后',
+    'every': '每', 'every 30m': '每30分钟', 'daily': '每天', 'hourly': '每小时',
+    'forever': '永久', 'once': '一次', 'times': '次',
+    'daily': '每天', 'weekly': '每周', 'monthly': '每月',
+    'Jan': '1月', 'Feb': '2月', 'Mar': '3月', 'Apr': '4月',
+    'May': '5月', 'Jun': '6月', 'Jul': '7月', 'Aug': '8月',
+    'Sep': '9月', 'Oct': '10月', 'Nov': '11月', 'Dec': '12月',
+    'Sunday': '周日', 'Monday': '周一', 'Tuesday': '周二', 'Wednesday': '周三',
+    'Thursday': '周四', 'Friday': '周五', 'Saturday': '周六',
+    'Sun': '日', 'Mon': '一', 'Tue': '二', 'Wed': '三',
+    'Thu': '四', 'Fri': '五', 'Sat': '六',
+    'Subagent': '子智能体',
+    'Clarification Needed': '需要澄清',
+    'Approval Required': '需要审批',
+    'Sudo Password Required': '需要sudo密码',
+    'Submit': '提交', 'Submit...': '提交中...',
+    'Continue': '继续', 'Skip': '跳过', 'Retry': '重试',
+    'Apply': '应用', 'Apply Changes': '应用更改',
+    'Reset': '重置', 'Reset to Defaults': '重置为默认',
+    'Default': '默认', 'Defaults': '默认', 'Set as Default': '设为默认',
+    'Restore': '恢复', 'Import Backup': '导入备份',
+    'Export': '导出', 'Export Session': '导出会话',
+    'Sessions': '会话',
+  };
+  function translatePage() {
+    // 翻译导航链接
+    document.querySelectorAll('.nav-link').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译按钮
+    document.querySelectorAll('button').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译placeholder
+    document.querySelectorAll('[placeholder]').forEach(el => {
+      const text = el.getAttribute('placeholder');
+      if (translations[text]) el.setAttribute('placeholder', translations[text]);
+    });
+    // 翻译用户角色
+    document.querySelectorAll('.user-role').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译品牌文字
+    document.querySelectorAll('.login-brand, .brand-sub').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译标题
+    document.querySelectorAll('.card-title, .modal-title').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译标签
+    document.querySelectorAll('label').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译错误消息
+    document.querySelectorAll('.error-msg').forEach(el => {
+      let text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译表格头
+    document.querySelectorAll('th').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+    // 翻译徽章
+    document.querySelectorAll('.badge, .status-badge').forEach(el => {
+      const text = el.textContent.trim();
+      if (translations[text]) el.textContent = translations[text];
+    });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', translatePage);
+  } else {
+    translatePage();
+  }
+  // 持续翻译动态内容
+  const observer = new MutationObserver(() => { setTimeout(translatePage, 200); });
+  setTimeout(() => {
+    const main = document.getElementById('main');
+    if (main) observer.observe(main, { childList: true, subtree: true });
+  }, 1500);
+  window.t = function(k) { return translations[k] || k; };
+})();
+</script>
 </body>
 </html>
